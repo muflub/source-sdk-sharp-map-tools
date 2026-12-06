@@ -532,8 +532,12 @@ public sealed class LevelLinkerSharedTablesTests
     /// the relocation is integer exact. If an intended change to the room
     /// compile moves it, recapture it from the failure message, and check
     /// the new value by reverting the link to appending tables.
+    /// It was recaptured when the link began writing each face's side flag
+    /// from its linked plane (MapTools 1.0.8): with every face's side
+    /// zeroed in the digest, the link before and after that change give the
+    /// same value (DDFAA55E6835BE28...), so the side flags are all that moved.
     /// </remarks>
-    private const string AppendingLinkResolvedDigest = "6B9D0924D3EBE505F7AE05B8E871A69E628E7071C43B53D320BD692A0D422DD9";
+    private const string AppendingLinkResolvedDigest = "9EFE43285447C66E60E3A9B61C7A650ABA817189B66C604950203E9CD093E005";
 
     /// <summary>The turned level: the ramp-and-occluder hub at every quarter turn, two rows of three.</summary>
     private static readonly string[] TurnedRows = ["hub, hub@90, hub@180", "hub@270, hub@180, hub@90"];

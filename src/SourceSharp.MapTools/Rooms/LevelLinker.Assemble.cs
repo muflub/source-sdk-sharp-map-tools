@@ -1052,6 +1052,16 @@ public static partial class LevelLinker
     {
         DFace shifted = face;
         shifted.PlaneNum = (ushort)plan.PlaneRef(face.PlaneNum, local);
+
+        // The side flag names the half of its plane pair the face is on, as
+        // vbsp writes it (planenum & 1, with every node on the even half),
+        // and the engine draws a node's face only from that side. The link
+        // files every node on the even half of its linked pair and keeps the
+        // face's own orientation, so a face a turn (a pair stored swapped) or
+        // the shared table (a pair held flipped) moves to the other half
+        // changes side with it. The room's own flag kept, a turned room's
+        // walls were culled from inside the room and drawn from behind.
+        shifted.Side = (byte)(shifted.PlaneNum & 1);
         if (face.TexInfo >= 0)
         {
             int texInfo = plan.TexInfoRef(face.TexInfo, local);
