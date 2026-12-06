@@ -92,6 +92,81 @@ public static class RoomNavBuilder
         return Build(definition, NavGeometry.FromBsp(bsp, modelBounds), pois, role, settings, waterSockets, cancellationToken);
     }
 
+    /// <summary>
+    /// Builds a room's navigation from its compiled BSP with its static props
+    /// solid: each solid prop's collision (<see cref="NavGeometry.StaticPropSolids"/>),
+    /// in the states of the room its <c>room_needs</c> and <c>room_socket</c>
+    /// keep it in (<see cref="KeptIn"/>), as the room compile builds it.
+    /// </summary>
+    /// <param name="definition">The room.</param>
+    /// <param name="bsp">The room's compiled BSP, room-local, plugs in.</param>
+    /// <param name="pois">The room's points of interest.</param>
+    /// <param name="role">The room's transition role.</param>
+    /// <param name="settings">The library's navigation settings.</param>
+    /// <param name="modelBounds">A model's hull by its path (prop entities' and static props'), or null when unknown.</param>
+    /// <param name="modelPieces">A static prop model's collision pieces by its path (<see cref="NavModelBounds.LoadPiecesAsync"/>), or null when unknown.</param>
+    /// <param name="props">
+    /// The room's static props as its compile read them (each one's
+    /// conditions and socket, in the lump's order), or null to keep every
+    /// solid prop in every state.
+    /// </param>
+    /// <param name="waterSockets">The room's water sockets by socket name, or null for none.</param>
+    /// <param name="cancellationToken">Cancels the build.</param>
+    /// <returns>The room's navigation at turn 0.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>Why the room's props are in its navigation.</b> A static prop is
+    /// solid in the game (the engine collides with its model), but a room was
+    /// built from its world brushes and entities only, so the navigation was
+    /// open inside every crate and drum of a linked level, and agents planned
+    /// routes through them. The whole-map build (<see cref="LevelNavFromBsp"/>)
+    /// already makes them solid; this is the same solid, prop by prop.
+    /// </para>
+    /// <para>
+    /// With neither <paramref name="modelBounds"/> nor <paramref name="modelPieces"/>
+    /// the props are left out, as the other overload leaves them out.
+    /// </para>
+    /// </remarks>
+    internal static RoomNav Build(
+        RoomDefinition definition,
+        BspData bsp,
+        IReadOnlyList<AuthoredPoi> pois,
+        RoomRole role,
+        NavSettings settings,
+        Func<string, (Vec3 Mins, Vec3 Maxs)?>? modelBounds,
+        Func<string, IReadOnlyList<NavPiece>?>? modelPieces,
+        RoomStaticProps? props,
+        IReadOnlyDictionary<string, RoomWaterSocket>? waterSockets = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(bsp);
+        NavGeometry geometry = NavGeometry.FromBsp(bsp, modelBounds);
+        if (modelBounds is null && modelPieces is null)
+        {
+            return Build(definition, geometry, pois, role, settings, waterSockets, cancellationToken);
+        }
+
+        (IReadOnlyList<IReadOnlyList<NavBrush>> perProp, IReadOnlyList<string> propWarnings) = NavGeometry.StaticPropSolids(bsp, modelBounds, modelPieces);
+        List<RoomNavPropSolid> solids = [];
+        for (int i = 0; i < perProp.Count; i++)
+        {
+            RoomProp? prop = props is not null && i < props.Props.Count ? props.Props[i] : null;
+            foreach (NavBrush brush in perProp[i])
+            {
+                solids.Add(new RoomNavPropSolid(brush, prop?.Needs ?? [], prop?.Socket ?? -1));
+            }
+        }
+
+        NavGeometry withWarnings = new()
+        {
+            Brushes = geometry.Brushes,
+            Obstacles = geometry.Obstacles,
+            Ladders = geometry.Ladders,
+            Warnings = [.. geometry.Warnings, .. propWarnings],
+        };
+        return Build(definition, withWarnings, solids, pois, role, settings, waterSockets, cancellationToken);
+    }
+
     /// <summary>Builds a room's navigation from its geometry (room-local, plugs in).</summary>
     /// <param name="definition">The room.</param>
     /// <param name="geometry">The room's geometry; a world brush filling a socket's plug box is that socket's plug.</param>
@@ -108,10 +183,28 @@ public static class RoomNavBuilder
         RoomRole role,
         NavSettings settings,
         IReadOnlyDictionary<string, RoomWaterSocket>? waterSockets = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Build(definition, geometry, [], pois, role, settings, waterSockets, cancellationToken);
+
+    /// <summary>
+    /// Builds a room's navigation from its geometry and the solids it keeps
+    /// only in some states (its static props, <see cref="KeptIn"/>): the open
+    /// grid with the props every socket open keeps, and each socket's cap
+    /// with the props that cap keeps.
+    /// </summary>
+    internal static RoomNav Build(
+        RoomDefinition definition,
+        NavGeometry geometry,
+        IReadOnlyList<RoomNavPropSolid> props,
+        IReadOnlyList<AuthoredPoi> pois,
+        RoomRole role,
+        NavSettings settings,
+        IReadOnlyDictionary<string, RoomWaterSocket>? waterSockets,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(geometry);
+        ArgumentNullException.ThrowIfNull(props);
         ArgumentNullException.ThrowIfNull(pois);
         ArgumentNullException.ThrowIfNull(settings);
         definition.Validate();
@@ -150,14 +243,16 @@ public static class RoomNavBuilder
             Warnings = geometry.Warnings,
         };
         NavRecordTable records = new();
-        NavGeometry open = fixedGeometry.With([.. Outside(definition, capped: -1), .. DoorwayWater(definition, waterSockets, capped: -1)]);
+        NavGeometry open = fixedGeometry.With(
+            [.. Outside(definition, capped: -1), .. DoorwayWater(definition, waterSockets, capped: -1), .. PropsKept(definition, props, capped: -1)]);
         NavGrid grid = NavClearanceBuilder.Build(open, region, settings, records, cancellationToken);
         IReadOnlyList<NavBrush> overhang = NavClearanceBuilder.OverhangBrushes(open);
 
         List<RoomNavSocket> sockets = [];
         for (int s = 0; s < definition.Sockets.Count; s++)
         {
-            List<NavBrush> shut = [.. Outside(definition, capped: s), .. DoorwayWater(definition, waterSockets, capped: s)];
+            List<NavBrush> shut =
+                [.. Outside(definition, capped: s), .. DoorwayWater(definition, waterSockets, capped: s), .. PropsKept(definition, props, capped: s)];
             if (plugOf[s] >= 0)
             {
                 shut.Add(geometry.Brushes[plugOf[s]]);
@@ -233,6 +328,75 @@ public static class RoomNavBuilder
         for (int i = 0; i < Nav3dClearance.BrushCount(record); i++)
         {
             if (overhang[Nav3dClearance.Brush(record, i)].Overlaps(swept))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>The solids of the props a state of the room keeps (<see cref="KeptIn"/>).</summary>
+    private static IEnumerable<NavBrush> PropsKept(RoomDefinition definition, IReadOnlyList<RoomNavPropSolid> props, int capped) =>
+        props.Where(p => KeptIn(definition, p.Needs, p.Socket, capped)).Select(p => p.Brush);
+
+    /// <summary>
+    /// Whether a static prop is in the level in a state of the room:
+    /// <paramref name="capped"/> names the one socket shut, or -1 for every
+    /// socket open, as the navigation's states are.
+    /// </summary>
+    /// <param name="definition">The room.</param>
+    /// <param name="needs">The prop's <c>room_needs</c> conditions, in the room's authored frame.</param>
+    /// <param name="socket">The socket the prop is furniture of (<c>room_socket</c>), or -1.</param>
+    /// <param name="capped">The socket shut, or -1.</param>
+    /// <returns>True when the link would keep it there.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>The link's rule, where the room can know it.</b> A state has every
+    /// socket joined but the capped one, so <c>joined_&lt;socket&gt;</c> holds
+    /// for every socket but that one, and <c>joined_&lt;side&gt;</c> when some
+    /// other socket on that side is joined; socket furniture is dropped at a
+    /// cap. A capped doorway's panel (<c>!joined_</c>) is then in that cap's
+    /// state only, and a joined doorway's dressing in the open one.
+    /// </para>
+    /// <para>
+    /// <b>Where it cannot, solid.</b> Whether a neighbour cell holds a room
+    /// depends on the level, which a room is built without; such a condition
+    /// counts as holding, so the prop is solid in the navigation wherever it
+    /// may be in the game. At a joint the link keeps only one side's socket
+    /// furniture, and the room cannot know which, so its own is kept there.
+    /// Both err as the props' shells do (<see cref="NavGeometry.StandingShell"/>):
+    /// the navigation may block more than the game, never less.
+    /// </para>
+    /// </remarks>
+    internal static bool KeptIn(RoomDefinition definition, IReadOnlyList<RoomNeed> needs, int socket, int capped)
+    {
+        if (socket >= 0 && socket == capped)
+        {
+            return false;
+        }
+
+        foreach (RoomNeed need in needs)
+        {
+            bool value;
+            if (need.Socket >= 0)
+            {
+                value = need.Socket != capped;
+            }
+            else if (need.Joined)
+            {
+                value = false;
+                for (int s = 0; s < definition.Sockets.Count; s++)
+                {
+                    value |= s != capped && LevelLinker.SideOf(definition.Sockets[s].Facing) == need.Direction;
+                }
+            }
+            else
+            {
+                continue;
+            }
+
+            if (value == need.Negated)
             {
                 return false;
             }
@@ -589,3 +753,13 @@ public static class RoomNavBuilder
     private static string Fmt(Vec3 v) =>
         string.Create(CultureInfo.InvariantCulture, $"{v.X:0.###} {v.Y:0.###} {v.Z:0.###}");
 }
+
+/// <summary>
+/// One solid of a room's static prop for its navigation: a piece of the
+/// prop's collision, with the conditions and socket that decide which of
+/// the room's states keep it (<see cref="RoomNavBuilder.KeptIn"/>).
+/// </summary>
+/// <param name="Brush">The solid, room-local.</param>
+/// <param name="Needs">The prop's <c>room_needs</c> conditions; none keeps it everywhere.</param>
+/// <param name="Socket">The socket it is furniture of, or -1.</param>
+internal readonly record struct RoomNavPropSolid(NavBrush Brush, IReadOnlyList<RoomNeed> Needs, int Socket);
