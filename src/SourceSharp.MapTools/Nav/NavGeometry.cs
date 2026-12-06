@@ -434,16 +434,39 @@ public sealed class NavGeometry
     public static (IReadOnlyList<NavBrush> Brushes, IReadOnlyList<string> Warnings) StaticProps(
         BspData bsp, Func<string, (Vec3 Mins, Vec3 Maxs)?>? modelBounds, Func<string, IReadOnlyList<NavPiece>?>? modelPieces = null)
     {
+        (IReadOnlyList<IReadOnlyList<NavBrush>> perProp, IReadOnlyList<string> warnings) = StaticPropSolids(bsp, modelBounds, modelPieces);
+        return ([.. perProp.SelectMany(p => p)], warnings);
+    }
+
+    /// <summary>
+    /// A compiled map's static props as solids, prop by prop: the same
+    /// solids as <see cref="StaticProps"/>, kept apart per prop in the lump's
+    /// order, so a caller that keeps a prop only in some states (a room's
+    /// <c>room_needs</c>, <see cref="RoomNavBuilder"/>) can tell which solids
+    /// are whose.
+    /// </summary>
+    /// <param name="bsp">The map.</param>
+    /// <param name="modelBounds">A model's movement hull by its path, or null when unknown.</param>
+    /// <param name="modelPieces">A model's collision pieces by its path, or null when unknown.</param>
+    /// <returns>
+    /// One list per prop of the lump (empty for a prop that is not solid or
+    /// whose model the content lacks), and the warnings <see cref="StaticProps"/> gives.
+    /// </returns>
+    internal static (IReadOnlyList<IReadOnlyList<NavBrush>> PerProp, IReadOnlyList<string> Warnings) StaticPropSolids(
+        BspData bsp, Func<string, (Vec3 Mins, Vec3 Maxs)?>? modelBounds, Func<string, IReadOnlyList<NavPiece>?>? modelPieces)
+    {
         ArgumentNullException.ThrowIfNull(bsp);
         if (StaticPropLumpOf(bsp) is not { } lump)
         {
             return ([], []);
         }
 
-        List<NavBrush> solids = [];
+        List<IReadOnlyList<NavBrush>> perProp = new(lump.Props.Count);
         SortedDictionary<string, int> missing = new(StringComparer.Ordinal);
         foreach (StaticProp prop in lump.Props)
         {
+            List<NavBrush> solids = [];
+            perProp.Add(solids);
             if (prop.Solid == 0 || prop.PropType >= lump.ModelNames.Count)
             {
                 continue;
@@ -468,7 +491,7 @@ public sealed class NavGeometry
             }
         }
 
-        return (solids, [.. missing.Select(m => string.Create(CultureInfo.InvariantCulture,
+        return (perProp, [.. missing.Select(m => string.Create(CultureInfo.InvariantCulture,
             $"static prop model \"{m.Key}\" has no hull the content gives, so its {m.Value} solid prop{(m.Value == 1 ? string.Empty : "s")} {(m.Value == 1 ? "is" : "are")} left out of the navigation's solids."))]);
     }
 

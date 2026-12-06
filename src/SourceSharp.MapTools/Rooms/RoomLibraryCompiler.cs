@@ -530,11 +530,19 @@ public static class RoomLibraryCompiler
             if (settings.Nav is { } navSettings)
             {
                 // The props' model hulls first (the build reads nothing), so
-                // a door or crate prop becomes a dynamic obstacle its size.
+                // a door or crate prop becomes a dynamic obstacle its size,
+                // and the static props' collision pieces, so a crate or drum
+                // is solid in the navigation as it is in the game (the
+                // whole-map build's models and pieces, LevelNavFromBsp).
                 IReadOnlyDictionary<string, (Vec3 Mins, Vec3 Maxs)?> hulls = await NavModelBounds
-                    .LoadAsync(settings.Content, NavModelBounds.PropModels(compiled.Bsp), cancellationToken).ConfigureAwait(false);
+                    .LoadAsync(settings.Content, LevelNavFromBsp.Models(compiled.Bsp), cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<string> staticModels = NavModelBounds.StaticPropModels(compiled.Bsp);
+                IReadOnlyDictionary<string, IReadOnlyList<NavPiece>?> pieces = staticModels.Count == 0
+                    ? new Dictionary<string, IReadOnlyList<NavPiece>?>()
+                    : await NavModelBounds.LoadPiecesAsync(settings.Content, staticModels, cancellationToken).ConfigureAwait(false);
                 nav = RoomNavBuilder.Build(
-                    room.Definition, compiled.Bsp, pois, room.Role, navSettings, m => hulls.GetValueOrDefault(m), room.WaterSockets, cancellationToken);
+                    room.Definition, compiled.Bsp, pois, room.Role, navSettings, m => hulls.GetValueOrDefault(m), m => pieces.GetValueOrDefault(m),
+                    compiled.StaticProps, room.WaterSockets, cancellationToken);
             }
 
             // The room's part of its level's map (the rooms design, 18.3):
